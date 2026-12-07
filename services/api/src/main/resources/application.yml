@@ -4,6 +4,12 @@ spring:
   jackson:
     serialization:
       write-dates-as-timestamps: false
+  servlet:
+    multipart:
+      # Keep in step with worktrail.storage.max-single-put-bytes (64 MiB) and
+      # leave room for multipart overhead on the request.
+      max-file-size: ${WORKTRAIL_MAX_UPLOAD_BYTES:67108864}
+      max-request-size: ${WORKTRAIL_MAX_REQUEST_BYTES:68157440}
 
 server:
   port: 8080
@@ -43,13 +49,16 @@ worktrail:
     chunked-encoding: ${S3_CHUNKED_ENCODING:false}
     presign-ttl: ${S3_PRESIGN_TTL:5m}
     max-single-put-bytes: ${S3_MAX_SINGLE_PUT_BYTES:67108864}
+    # Aliyun OSS rejects If-None-Match on PutObject (400 NotImplemented);
+    # set S3_CONDITIONAL_WRITE=false there to skip the failed request.
+    conditional-write: ${S3_CONDITIONAL_WRITE:true}
   security:
     # Dev-only default. Generate a real one with: openssl rand -base64 32
     jwt-secret: ${WORKTRAIL_JWT_SECRET:sMfBuoPlKQtawK61YMZgGpu0YdB7lUmVplNi9FEwdCs=}
     token-ttl: ${WORKTRAIL_TOKEN_TTL:7d}
     pairing-code: ${WORKTRAIL_PAIRING_CODE:dev-pairing-code}
   cors:
-    allowed-origins: ${WORKTRAIL_CORS_ORIGINS:http://localhost:5173,http://localhost:4173}
+    allowed-origins: ${WORKTRAIL_CORS_ORIGINS:http://localhost:5173,http://localhost:4173,http://127.0.0.1:5173,http://127.0.0.1:4173}
 
 logging:
   level:

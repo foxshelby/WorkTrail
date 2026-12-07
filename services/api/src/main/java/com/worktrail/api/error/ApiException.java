@@ -49,6 +49,10 @@ public class ApiException extends RuntimeException {
         return new ApiException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, code, message);
     }
 
+    public static ApiException conflict(String code, String message) {
+        return new ApiException(HttpStatus.CONFLICT, code, message);
+    }
+
     public static ApiException badGateway(String code, String message) {
         return new ApiException(HttpStatus.BAD_GATEWAY, code, message);
     }

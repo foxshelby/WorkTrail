@@ -1,6 +1,6 @@
 # WorkTrail API
 
-Java 17 + Spring Boot 3.5 的无状态 API：负责设备配对、S3/OSS 预签名、对象列举和事件哈希链校验。业务数据不经过服务器，直接写对象存储。
+Java 17 + Spring Boot 3.5 的无状态 API：负责设备配对、S3/OSS 预签名、对象列举、事件哈希链校验，以及任务/约定所在的项目文档快照。业务数据仍以对象存储为事实来源，服务端不引入数据库。
 
 ## 运行
 
@@ -40,7 +40,7 @@ docker compose up -d minio minio-init
 | `S3_CHUNKED_ENCODING` | `false` | OSS 不支持 aws-chunked；保持 false |
 | `WORKTRAIL_JWT_SECRET` | 开发默认值 | Base64，解码后至少 32 字节；生产必须换 |
 | `WORKTRAIL_PAIRING_CODE` | `dev-pairing-code` | 一次性配对码；生产必须换 |
-| `WORKTRAIL_CORS_ORIGINS` | `http://localhost:5173,http://localhost:4173` | 允许的前端源 |
+| `WORKTRAIL_CORS_ORIGINS` | `http://localhost:5173,http://localhost:4173,http://127.0.0.1:5173,http://127.0.0.1:4173` | 允许的前端源 |
 
 也可以用 `application.yml` 里的 `worktrail.*` 配置，环境变量优先级更高。
 
@@ -102,7 +102,38 @@ curl -s http://localhost:8080/api/v1/vaults/vault-demo/presign \
 - blob 只允许常见文档、图片和 `application/octet-stream`。
 - 客户端 PUT 时只回传 `headers` 里的头；`Host`、`Content-Length` 不要手动设置。
 
-### 3. 列举与元数据
+### 3. 后端代理上传（文件推荐）
+
+如果 OSS 没有配置 CORS，或者不希望把 bucket 的写权限交给浏览器，文件由 API 代传：
+
+```bash
+curl -s -X POST http://localhost:8080/api/v1/vaults/vault-demo/objects/upload \
+  -H "Authorization: Bearer $TOKEN" \
+  -F "key=vaults/vault-demo/blobs/<sha256>" \
+  -F "contentType=application/pdf" \
+  -F "file=@evidence.pdf"
+```
+
+```json
+{
+  "key": "vaults/vault-demo/blobs/<sha256>",
+  "size": 12345,
+  "sha256": "<sha256>",
+  "etag": "\"etag\"",
+  "versionId": null,
+  "contentType": "application/pdf",
+  "originalFilename": "evidence.pdf"
+}
+```
+
+- blob key 的最后一段必须等于文件内容的 SHA-256；服务端会重算并校验，不一致返回 `400 BLOB_HASH_MISMATCH`。
+- 事件/锚点也可以走这个接口：`contentType=application/json`，服务端会确认内容是 JSON 对象；重复 key 返回 `409 OBJECT_ALREADY_EXISTS`。
+- blob 重复上传是幂等的：同一 SHA-256 已存在时返回已有对象的元数据，不报错。
+- 单文件上限 64 MiB，multipart 请求上限 65 MiB。
+- 这条路径由 API 转发字节，不经过浏览器直连 OSS，因此不依赖 OSS 的 CORS 规则；下载仍可用预签名 GET。
+- **条件写兼容**：S3/MinIO 上默认用 `If-None-Match: *` 原子防覆盖；阿里云 OSS 的 S3 兼容接口对 PutObject 的条件头返回 `400 NotImplemented`，请设置 `S3_CONDITIONAL_WRITE=false` 直接走 HEAD+PUT（未设置时也会自动降级）。降级模式下 blob 幂等，事件/锚点重复返回 409；HEAD 与 PUT 之间有极小竞态窗口。需要严格原子性时，请在支持条件写的存储上运行，或改用 OSS 原生 `x-oss-forbid-overwrite`（当前未启用）。
+
+### 4. 列举与元数据
 
 ```bash
 curl -s "http://localhost:8080/api/v1/vaults/vault-demo/objects?prefix=devices/&limit=100" \
@@ -114,7 +145,48 @@ curl -s "http://localhost:8080/api/v1/vaults/vault-demo/objects/metadata?key=vau
 
 `prefix` 是相对 vault 根的路径，不是完整 S3 key；服务端会拼上 `vaults/{vaultId}/`。
 
-### 4. 校验哈希链
+### 5. 项目文档（任务 / 约定）
+
+前端把当前项目文档（`tasks`、`agreements`、`logs` 等字段）作为一个 JSON 对象保存为不可变快照。服务端不做字段绑定，只校验它必须是 JSON 对象且不超过 2 MiB。
+
+读取最新快照：
+
+```bash
+curl -s http://localhost:8080/api/v1/vaults/vault-demo/projects/p1 \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+```json
+{
+  "projectId": "p1",
+  "version": "vaults/vault-demo/projects/p1/snapshots/20261207050540950-b5b631f5.json",
+  "savedAt": "2026-12-07T05:05:40Z",
+  "project": { "id": "p1", "tasks": [], "agreements": [] }
+}
+```
+
+保存（首次 `baseVersion` 传 `null`；之后必须回传上次的 `version`）：
+
+```bash
+curl -s -X PUT http://localhost:8080/api/v1/vaults/vault-demo/projects/p1 \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"baseVersion":"vaults/vault-demo/projects/p1/snapshots/...json","project":{"id":"p1","tasks":[],"agreements":[]}}'
+```
+
+```json
+{
+  "projectId": "p1",
+  "version": "vaults/vault-demo/projects/p1/snapshots/20261207050541234-1a2b3c4d.json",
+  "savedAt": "2026-12-07T05:05:41Z"
+}
+```
+
+- 每次保存写入一个新的 `snapshots/{UTC 时间戳}-{随机后缀}.json`，不覆盖旧版本；读取时取字典序最新的对象。
+- `baseVersion` 为空且服务端已有快照时返回 `409 VERSION_REQUIRED`；版本不匹配返回 `409 VERSION_CONFLICT`，客户端应重新拉取。
+- 快照 API 解决的是“任务/约定跨会话、跨设备可恢复”，不是最终的密码学事件链；变更/决策/时间线后续再迁到只追加事件。
+
+### 6. 校验哈希链
 
 ```bash
 curl -s http://localhost:8080/api/v1/vaults/vault-demo/events/verify \
@@ -159,14 +231,15 @@ vaults/{vaultId}/blobs/{sha256}
 
 | HTTP | code | 场景 |
 | --- | --- | --- |
-| 400 | `INVALID_KEY` / `INVALID_VAULT_ID` / `SIZE_REQUIRED` / `CONTENT_TYPE_REQUIRED` / `INVALID_DEVICE_NAME` | 参数不合法 |
+| 400 | `INVALID_KEY` / `INVALID_VAULT_ID` / `SIZE_REQUIRED` / `CONTENT_TYPE_REQUIRED` / `INVALID_DEVICE_NAME` / `BLOB_HASH_MISMATCH` / `MALFORMED_JSON` / `EMPTY_FILE` / `MULTIPART_ERROR` | 参数不合法 |
 | 401 | `UNAUTHORIZED` / `INVALID_PAIRING_CODE` | 缺 token、token 过期、配对码错 |
 | 403 | `VAULT_MISMATCH` / `KEY_OUTSIDE_VAULT` / `DEVICE_KEY_MISMATCH` | token 与路径或 key 不匹配 |
 | 404 | `OBJECT_NOT_FOUND` | 对象不存在 |
-| 413 | `OBJECT_TOO_LARGE` | 单 PUT 超过 64 MiB |
+| 409 | `OBJECT_ALREADY_EXISTS` | 事件/锚点 key 已存在（blob 重复上传是幂等的） |
+| 413 | `OBJECT_TOO_LARGE` | 单 PUT 或代理上传超过 64 MiB |
 | 415 | `UNSUPPORTED_CONTENT_TYPE` | 事件非 JSON、blob 类型不允许 |
 | 429 | `PAIRING_RATE_LIMITED` | 配对尝试过频 |
-| 502 | `STORAGE_ERROR` | 对象存储不可用 |
+| 502 | `STORAGE_UNAVAILABLE` / `UPLOAD_READ_FAILED` | 对象存储不可用或上传流读取失败 |
 
 ## 测试
 
@@ -186,18 +259,20 @@ WORKTRAIL_S3_IT=true ./mvnw -Dmaven.repo.local="$PWD/.m2/repository" test -Dtest
 - JWT：签发解析、篡改、过期、短密钥、非 Base64。
 - 配对：正确/错误码、空设备名、限流。
 - 预签名：事件 JSON、blob 类型、大小上限、跨 vault、越权 GET。
+- 后端代理上传：blob 哈希校验、事件 JSON 对象、类型白名单、大小上限、幂等 blob、OSS 条件写降级。
 
 ## 已知边界
 
 - 配对限流是单实例内存实现；多副本部署要换 Redis 或网关限流。
 - 服务端不保存事件链，`/events/verify` 只校验客户端提交的那一批；要证明“没被删”，需要客户端定期把整条链和锚点一起提交，或由服务端做审计任务。
-- 单 PUT 上限 64 MiB；更大的附件要由客户端走 S3 multipart，API 目前只返回单 PUT URL。
+- 单 PUT 上限 64 MiB；更大的附件走 S3 multipart 尚未实现。代理上传同样限制 64 MiB，并会把字节经过 API。
 - 没有用户体系；vaultId 是隔离边界，token 泄露等于该设备被冒用，轮换 JWT secret 可全员失效。
 - 阿里云 OSS 的 WORM 是 BucketWorm/ObjectWorm，不是 S3 Object Lock；见 [`docs/ops/aliyun-oss-worm.md`](../../docs/ops/aliyun-oss-worm.md)。
+- 阿里云 OSS 的 S3 兼容接口不支持 PutObject 的 `If-None-Match`/`If-Match`；代理上传会自动降级为 HEAD+PUT，严格原子防覆盖只在支持条件写的存储上成立。
 
 ## 端到端冒烟脚本
 
-仓库自带一个只用标准库的脚本，对**任何已启动的 API + S3 兼容存储**跑完整链路：配对 → 预签名 PUT → 直传 → 列举 → 元数据 → 哈希链校验 → 预签名 GET。
+仓库自带一个只用标准库的脚本，对**任何已启动的 API + S3 兼容存储**跑完整链路：配对 → 预签名 PUT → 直传 → 后端代理上传 → 列举 → 元数据 → 哈希链校验 → 预签名 GET。
 
 ```bash
 python3 scripts/smoke.py --api http://localhost:8080 --vault vault-smoke
@@ -209,6 +284,7 @@ python3 scripts/smoke.py --api http://localhost:8080 --vault vault-smoke
 - `metadata.size` 与实际字节数一致；
 - 合法链返回 `valid=true`；
 - 篡改 payload 后返回 `valid=false`；
-- 预签名 GET 下载的字节与上传完全一致。
+- 预签名 GET 下载的字节与上传完全一致；
+- 后端代理上传的 blob 能按 SHA-256 key 列举、取元数据并下载一致。
 
 成功时最后输出 `OK: ...`，失败时返回非 0 并打印失败步骤。

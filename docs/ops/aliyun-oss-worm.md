@@ -108,6 +108,8 @@ S3_REGION=cn-hangzhou
 S3_BUCKET=worktrail-evidence-prod
 S3_PATH_STYLE=false
 S3_CHUNKED_ENCODING=false
+# OSS 的 S3 兼容接口不支持 PutObject 条件头；关闭后走 HEAD+PUT
+S3_CONDITIONAL_WRITE=false
 S3_ACCESS_KEY=<RAM AK>
 S3_SECRET_KEY=<RAM SK>
 ```
@@ -116,6 +118,7 @@ S3_SECRET_KEY=<RAM SK>
 - `S3_PUBLIC_ENDPOINT` 是浏览器能访问的地址；如果用了自定义域名，填自定义域名。
 - OSS S3 兼容端点只支持 virtual-hosted style，所以 `S3_PATH_STYLE=false`。
 - OSS 不支持 `aws-chunked`，所以 `S3_CHUNKED_ENCODING=false`；否则会报 `InvalidArgument: aws-chunked encoding is not supported`。
+- OSS 的 S3 兼容接口不支持 PutObject 的 `If-None-Match`/`If-Match`，所以 `S3_CONDITIONAL_WRITE=false`；代理上传会先 HEAD 再 PUT，blob 幂等，事件/锚点重复返回 409。严格原子防覆盖只在支持条件写的存储上成立。
 - 官方 Java 示例里区域用 `Region.AWS_GLOBAL`。如果 `S3_REGION=cn-hangzhou` 预签名校验失败，先把 `S3_REGION` 改成 `aws-global` 做冒烟测试，再决定最终配置。
 
 ### 新账号的自定义域名限制
@@ -148,6 +151,16 @@ S3_SECRET_KEY=<RAM SK>
 - **保留期内不能缩短**，只能延长；5 年不是“至少 5 年可改”，是“5 年内不可删”。
 - **桶不能删**：保留期内有对象时，桶和策略都不能删；这是合规特性，不是 bug。
 - **跨区域复制**：可以复制到另一个 WORM 桶做灾备，但目标桶也要单独配置 WORM。
+
+## 7.5 暂不配置 CORS 时的上传路径
+
+如果暂时不想改 OSS 的跨域规则：
+
+- 文件（blob）走 `POST /api/v1/vaults/{vaultId}/objects/upload`，由 API 代理上传，不经过浏览器直连 OSS；
+- 事件/锚点仍可以走预签名 PUT，但浏览器直传需要 CORS；如果也不配 CORS，就统一用上面的代理上传接口（`contentType=application/json`）；
+- 代理上传同样受 64 MiB 单文件限制，且 API 会临时落盘一个文件用于校验 SHA-256，完成后删除。
+
+这条路径不改变 WORM 策略，也不改变对象 key 规范。
 
 ## 8. 如果 S3 预签名在 OSS 上不通
 

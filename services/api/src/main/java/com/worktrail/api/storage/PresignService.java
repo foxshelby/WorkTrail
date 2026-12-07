@@ -9,27 +9,8 @@ import com.worktrail.api.storage.dto.PresignRequest;
 import com.worktrail.api.storage.dto.PresignResponse;
 import org.springframework.stereotype.Service;
 
-import java.util.Locale;
-import java.util.Set;
-
 @Service
 public class PresignService {
-
-    private static final Set<String> BLOB_CONTENT_TYPES = Set.of(
-            "application/octet-stream",
-            "application/pdf",
-            "application/zip",
-            "image/png",
-            "image/jpeg",
-            "image/webp",
-            "text/plain",
-            "text/csv",
-            "application/msword",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "application/vnd.ms-excel",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            "application/vnd.ms-powerpoint",
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation");
 
     private final StorageProperties properties;
     private final StorageKeyPolicy keyPolicy;
@@ -81,7 +62,7 @@ public class PresignService {
                 }
             }
             case BLOB -> {
-                if (!BLOB_CONTENT_TYPES.contains(contentType.toLowerCase(Locale.ROOT))) {
+                if (!BlobContentTypes.isAllowed(contentType)) {
                     throw ApiException.unsupportedMediaType(
                             "UNSUPPORTED_CONTENT_TYPE",
                             "blob content type is not allowed");

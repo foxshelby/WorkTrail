@@ -34,7 +34,8 @@ class PresignServiceTest {
             true,
             false,
             Duration.ofMinutes(5),
-            64L * 1024 * 1024);
+            64L * 1024 * 1024,
+            true);
 
     private static final ObjectPresigner PRESIGNER = new ObjectPresigner() {
         @Override

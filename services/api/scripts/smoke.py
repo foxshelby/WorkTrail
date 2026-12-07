@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import secrets
 import sys
 import urllib.error
 import urllib.parse
@@ -39,6 +40,42 @@ def http(method: str, url: str, body=None, token: str | None = None):
                 return response.status, json.loads(raw)
             except json.JSONDecodeError:
                 return response.status, raw
+    except urllib.error.HTTPError as error:
+        raw = error.read()
+        try:
+            return error.code, json.loads(raw)
+        except json.JSONDecodeError:
+            return error.code, raw
+
+
+def upload_object(api: str, vault: str, token: str, key: str, content: bytes,
+                  content_type: str, filename: str):
+    """Uploads through the API (multipart), not through a browser-facing PUT."""
+    boundary = "----WorkTrail" + secrets.token_hex(8)
+    chunks = []
+
+    def field(name: str, value: str) -> None:
+        chunks.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".encode()
+        )
+
+    field("key", key)
+    field("contentType", content_type)
+    chunks.append(
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n"
+        f"Content-Type: {content_type}\r\n\r\n".encode()
+    )
+    chunks.append(content)
+    chunks.append(f"\r\n--{boundary}--\r\n".encode())
+    body = b"".join(chunks)
+    request = urllib.request.Request(
+        f"{api}/api/v1/vaults/{vault}/objects/upload", data=body, method="POST"
+    )
+    request.add_header("Authorization", "Bearer " + token)
+    request.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+    try:
+        with urllib.request.urlopen(request) as response:
+            return response.status, json.loads(response.read())
     except urllib.error.HTTPError as error:
         raw = error.read()
         try:
@@ -143,7 +180,40 @@ def main() -> int:
         fetched = response.read()
     check(fetched == body, "downloaded bytes differ from uploaded bytes")
 
+    blob = b"backend upload smoke " + event["eventId"].encode()
+    blob_hash = hashlib.sha256(blob).hexdigest()
+    blob_key = f"vaults/{args.vault}/blobs/{blob_hash}"
+    status, uploaded = upload_object(
+        api, args.vault, token, blob_key, blob, "text/plain", "smoke.txt"
+    )
+    check(status == 200, f"backend blob upload failed: {status} {uploaded}")
+    check(uploaded.get("key") == blob_key, f"backend upload key mismatch: {uploaded}")
+    check(uploaded.get("sha256") == blob_hash, f"backend upload hash mismatch: {uploaded}")
+    check(uploaded.get("size") == len(blob), f"backend upload size mismatch: {uploaded}")
+
+    status, uploaded_again = upload_object(
+        api, args.vault, token, blob_key, blob, "text/plain", "smoke.txt"
+    )
+    check(status == 200, f"idempotent blob upload failed: {status} {uploaded_again}")
+
+    status, listing = http("GET", f"{api}/api/v1/vaults/{args.vault}/objects?prefix=blobs%2F", token=token)
+    check(status == 200, f"blob list failed: {status} {listing}")
+    check(blob_key in [item["key"] for item in listing.get("items", [])], "uploaded blob not listed")
+
+    query = urllib.parse.urlencode({"key": blob_key})
+    status, metadata = http("GET", f"{api}/api/v1/vaults/{args.vault}/objects/metadata?{query}", token=token)
+    check(status == 200, f"blob metadata failed: {status} {metadata}")
+    check(metadata.get("size") == len(blob), f"blob metadata size mismatch: {metadata}")
+
+    status, presigned_get = http(
+        "POST", f"{api}/api/v1/vaults/{args.vault}/presign", {"operation": "GET", "key": blob_key}, token
+    )
+    check(status == 200, f"blob GET presign failed: {status} {presigned_get}")
+    with urllib.request.urlopen(presigned_get["url"]) as response:
+        check(response.read() == blob, "downloaded blob differs from uploaded blob")
+
     print(f"OK: {key}")
+    print(f"OK: backend upload/list/metadata/GET passed for {blob_key}")
     print(f"OK: list/metadata/verify/GET all passed for vault {args.vault}")
     return 0
 

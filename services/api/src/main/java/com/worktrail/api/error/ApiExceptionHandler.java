@@ -10,6 +10,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import software.amazon.awssdk.services.s3.model.S3Exception;
@@ -54,6 +56,18 @@ public class ApiExceptionHandler {
     ResponseEntity<ApiError> handleUnreadable(HttpMessageNotReadableException exception) {
         return ResponseEntity.badRequest()
                 .body(new ApiError("MALFORMED_JSON", "request body is not valid JSON for this endpoint"));
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    ResponseEntity<ApiError> handleUploadTooLarge(MaxUploadSizeExceededException exception) {
+        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
+                .body(new ApiError("OBJECT_TOO_LARGE", "upload exceeds the configured multipart limit"));
+    }
+
+    @ExceptionHandler(MultipartException.class)
+    ResponseEntity<ApiError> handleMultipart(MultipartException exception) {
+        return ResponseEntity.badRequest()
+                .body(new ApiError("MULTIPART_ERROR", "request is not a valid multipart upload"));
     }
 
     @ExceptionHandler(S3Exception.class)

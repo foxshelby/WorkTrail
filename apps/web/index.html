@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="项目留痕台 · 个人版：只追加的工作记录、口头约定、变更与决策档案。"
+    />
+    <meta name="theme-color" content="#f4f5f8" />
+    <title>项目留痕台 · 个人版</title>
+    <link rel="stylesheet" href="/src/legacy/demo.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar" id="sidebar"></aside>
+      <div class="main">
+        <div class="topbar">
+          <header class="phead" id="phead"></header>
+          <nav class="tabs" id="tabs"></nav>
+        </div>
+        <main class="content" id="view"></main>
+      </div>
+    </div>
+    <div id="modalRoot"></div>
+    <div id="toast"></div>
+    <input
+      type="file"
+      id="restoreInput"
+      accept="application/json,.json"
+      style="display: none"
+    />
+    <script type="module" src="/src/legacy/app.js"></script>
+  </body>
+</html>

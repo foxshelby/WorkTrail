@@ -44,7 +44,7 @@ public class PairingService {
                     rateLimiter.retryAfterSeconds(clientKey));
         }
         if (!constantTimeEquals(properties.pairingCode(), pairingCode)) {
-            throw ApiException.unauthorized("INVALID_PAIRING_CODE", "invalid pairing code");
+            throw ApiException.unauthorized("INVALID_PAIRING_CODE", "配对码不正确");
         }
 
         String deviceId = "dev_" + UUID.randomUUID().toString().replace("-", "");

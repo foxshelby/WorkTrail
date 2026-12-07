@@ -30,3 +30,13 @@ services/api/.env
 .idea/
 *.iml
 .DS_Store
+
+# Python
+__pycache__/
+*.pyc
+
+# Web
+apps/web/node_modules/
+apps/web/dist/
+apps/web/.env.local
+apps/web/.env.*.local
