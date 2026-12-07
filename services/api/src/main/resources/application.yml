@@ -1,0 +1,56 @@
+spring:
+  application:
+    name: worktrail-api
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+
+server:
+  port: 8080
+  forward-headers-strategy: framework
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+  info:
+    env:
+      enabled: true
+
+info:
+  app:
+    name: worktrail-api
+    version: 0.0.1-SNAPSHOT
+
+worktrail:
+  storage:
+    # Internal endpoint used by the API for HeadObject/ListObjectsV2.
+    endpoint: ${S3_ENDPOINT:http://localhost:9000}
+    # Endpoint embedded into browser-facing presigned URLs. Keep it separate
+    # from the internal endpoint when the API reaches object storage over a
+    # private network or an internal address.
+    public-endpoint: ${S3_PUBLIC_ENDPOINT:http://localhost:9000}
+    region: ${S3_REGION:us-east-1}
+    bucket: ${S3_BUCKET:worktrail-evidence}
+    access-key: ${S3_ACCESS_KEY:minioadmin}
+    secret-key: ${S3_SECRET_KEY:minioadmin}
+    path-style: ${S3_PATH_STYLE:true}
+    chunked-encoding: ${S3_CHUNKED_ENCODING:false}
+    presign-ttl: ${S3_PRESIGN_TTL:5m}
+    max-single-put-bytes: ${S3_MAX_SINGLE_PUT_BYTES:67108864}
+  security:
+    # Dev-only default. Generate a real one with: openssl rand -base64 32
+    jwt-secret: ${WORKTRAIL_JWT_SECRET:sMfBuoPlKQtawK61YMZgGpu0YdB7lUmVplNi9FEwdCs=}
+    token-ttl: ${WORKTRAIL_TOKEN_TTL:7d}
+    pairing-code: ${WORKTRAIL_PAIRING_CODE:dev-pairing-code}
+  cors:
+    allowed-origins: ${WORKTRAIL_CORS_ORIGINS:http://localhost:5173,http://localhost:4173}
+
+logging:
+  level:
+    com.worktrail: INFO

@@ -1,0 +1,59 @@
+package com.worktrail.api.error;
+
+import org.springframework.http.HttpStatus;
+
+/**
+ * Application-level failure that maps to a stable JSON error code. Error codes
+ * are part of the client contract; keep them stable.
+ */
+public class ApiException extends RuntimeException {
+
+    private final HttpStatus status;
+    private final String code;
+
+    public ApiException(HttpStatus status, String code, String message) {
+        super(message);
+        this.status = status;
+        this.code = code;
+    }
+
+    public HttpStatus status() {
+        return status;
+    }
+
+    public String code() {
+        return code;
+    }
+
+    public static ApiException badRequest(String code, String message) {
+        return new ApiException(HttpStatus.BAD_REQUEST, code, message);
+    }
+
+    public static ApiException unauthorized(String code, String message) {
+        return new ApiException(HttpStatus.UNAUTHORIZED, code, message);
+    }
+
+    public static ApiException forbidden(String code, String message) {
+        return new ApiException(HttpStatus.FORBIDDEN, code, message);
+    }
+
+    public static ApiException notFound(String code, String message) {
+        return new ApiException(HttpStatus.NOT_FOUND, code, message);
+    }
+
+    public static ApiException payloadTooLarge(String code, String message) {
+        return new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, code, message);
+    }
+
+    public static ApiException unsupportedMediaType(String code, String message) {
+        return new ApiException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, code, message);
+    }
+
+    public static ApiException badGateway(String code, String message) {
+        return new ApiException(HttpStatus.BAD_GATEWAY, code, message);
+    }
+
+    public static ApiException tooManyRequests(String code, String message, long retryAfterSeconds) {
+        return new RateLimitException(code, message, retryAfterSeconds);
+    }
+}
