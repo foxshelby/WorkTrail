@@ -24,12 +24,13 @@
 | --- | --- | --- |
 | Demo 评估 | 完成 | `review/demo-assessment.md`，结论：产品设计好，证据可信度和持久性不足 |
 | 后端 API | MVP 完成 | 配对、预签名、代理上传、列举、元数据、哈希链校验、项目文档快照 |
-| 测试 | 52 个（51 通过，1 个集成测试默认跳过） | 规范化 JSON、哈希链、键策略、JWT、配对限流、预签名、代理上传、项目快照 |
+| 测试 | 56 个（55 通过，1 个集成测试默认跳过） | 规范化 JSON、哈希链、键策略、JWT、配对限流、预签名、代理上传、项目快照 |
 | MinIO 集成测试 | 已提供，需 Docker | `WORKTRAIL_S3_IT=true ./mvnw test -Dtest=S3IntegrationTest` |
-| Docker Compose | 完成 | MinIO + 初始化桶 + API |
+| Docker Compose | 完成 | nginx 前端 + API + 本地 s3rver；见 `docs/ops/docker-compose.md` |
 | 阿里云 OSS WORM | 运维手册完成 | `docs/ops/aliyun-oss-worm.md` |
 | 前端记录页 | 完成（任务/约定已同步） | `apps/web/`：工作台、项目详情、任务/约定/变更/决策/文件/时间线，快速留痕与补书面 |
 | 前端证据上传 | 完成 | 文件归档里的「上传文件」：后端代理上传、SHA-256、对象 key/ETag 自动登记 |
+| 前端文件下载 | 完成 | 文件归档里的「下载」：后端签发 GET 预签名 URL，按原始文件名下载 |
 | 前端任务/约定同步 | 完成 | 连接工作区后，项目文档自动拉取/推送；冲突时以服务端版本为准并提示 |
 
 ## 仓库结构
@@ -43,45 +44,59 @@ WorkTrail/
 ├── apps/web/                    # Vite 8 + 原生 JS
 │   ├── src/legacy/app.js        # 留痕台界面、数据与上传集成
 │   ├── src/legacy/demo.css      # 桌面/移动端样式
+│   ├── Dockerfile               # nginx 运行时
+│   ├── nginx.conf               # /api 反代到 api:8080
 │   └── vite.config.ts           # /api 代理到 8080
+├── deploy/s3rver/               # 本地 S3 兼容存储镜像
+├── compose.yaml                 # web + api + s3 编排
 └── services/api/               # Java 17 + Spring Boot 3.5
     ├── src/main/java/com/worktrail/api/
     ├── src/test/java/com/worktrail/api/
-    ├── Dockerfile
-    └── docker-compose.yml
+    └── Dockerfile
 ```
 
-## 快速开始（本地，Docker）
+## 快速开始（Docker Compose）
+
+先构建 jar 和前端 `dist/`，再启动三个容器：
 
 ```bash
 cd services/api
-cp .env.example .env          # 改掉 WORKTRAIL_JWT_SECRET 和 WORKTRAIL_PAIRING_CODE
-docker compose up --build
+export MAVEN_USER_HOME="$PWD/.m2"
+./mvnw -Dmaven.repo.local="$PWD/.m2/repository" -DskipTests package
+
+cd ../../apps/web
+npm ci && npm run build
+
+cd ../..
+cp -n .env.example .env       # 改掉 WORKTRAIL_JWT_SECRET 和 WORKTRAIL_PAIRING_CODE
+docker compose up -d --build
 ```
 
 启动后：
 
-- API：`http://localhost:8080`
-- MinIO 控制台：`http://localhost:9001`（`minioadmin` / `minioadmin`）
-- 健康检查：`http://localhost:8080/actuator/health`
+- 前端：`http://<宿主机IP>:18090`（本机 `http://localhost:18090`）
+- API 健康检查：`http://127.0.0.1:8081/actuator/health`（只绑本机）
+- 本地 S3：只在容器网络 `s3:4568`，不对宿主机暴露
+
+页面点「连接后端」，工作区 `vault-main`，配对码用 `.env` 里的值。完整端口、日志、重建和生产切换见 [`docs/ops/docker-compose.md`](docs/ops/docker-compose.md)。
 
 配对并上传一条事件：
 
 ```bash
 # 1. 配对，拿 token
-curl -s http://localhost:8080/api/v1/pair \
+curl -s http://localhost:8081/api/v1/pair \
   -H 'Content-Type: application/json' \
-  -d '{"vaultId":"vault-demo","deviceName":"mac","pairingCode":"dev-pairing-code"}'
+  -d '{"vaultId":"vault-main","deviceName":"mac","pairingCode":"dev-pairing-code"}'
 
 # 2. 申请预签名 PUT（key 必须是合法的事件键）
-curl -s http://localhost:8080/api/v1/vaults/vault-demo/presign \
+curl -s http://localhost:8081/api/v1/vaults/vault-main/presign \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"operation":"PUT","key":"vaults/vault-demo/devices/dev_xxx/events/01J0000000000000000000000.json","contentType":"application/json","sizeBytes":128}'
+  -d '{"operation":"PUT","key":"vaults/vault-main/devices/dev_xxx/events/01J0000000000000000000000.json","contentType":"application/json","sizeBytes":128}'
 
 # 3. 浏览器/curl 直接 PUT 到返回的 url
 # 4. 列出来确认
-curl -s "http://localhost:8080/api/v1/vaults/vault-demo/objects?prefix=devices/" \
+curl -s "http://localhost:8081/api/v1/vaults/vault-main/objects?prefix=devices/" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -169,7 +184,7 @@ python3 scripts/smoke.py --api http://localhost:8080 --vault vault-smoke
 - `./mvnw test`：52 个测试，51 个通过；`S3IntegrationTest` 因未开启 `WORKTRAIL_S3_IT` 跳过。
 - `scripts/smoke.py`：对本地 S3 兼容服务跑通配对 → 预签名 PUT → 直传 → 列举 → 元数据 → 校验 → 预签名 GET。
 - `apps/web`：`npm run build` 通过；在 headless Chrome 里对本地 s3rver 跑通“进入项目 → 文件归档 → 上传文件 → 配对 → SHA-256 → 后端代理上传 → 自动登记文件与时间线”。
-- `docker compose config`：通过；容器实际启动因当前网络无法拉取 Docker Hub 镜像而尚未验证。
+- `docker compose config`：通过；`web`/`api`/`s3` 三容器已在本机实际启动，`web` 通过 `http://localhost:18090` 返回 200，API 健康检查 UP，上传经 nginx 反代写入 s3rver 成功。
 
 ## 生产：阿里云 OSS
 

@@ -1,0 +1,9 @@
+{
+  "name": "worktrail-s3rver",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Local S3-compatible storage for WorkTrail compose",
+  "dependencies": {
+    "s3rver": "3.7.1"
+  }
+}

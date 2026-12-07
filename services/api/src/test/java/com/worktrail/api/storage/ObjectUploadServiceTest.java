@@ -164,6 +164,17 @@ class ObjectUploadServiceTest {
     }
 
     @Test
+    void acceptsMarkdownAndJsonBlobs() {
+        for (String type : new String[]{"text/markdown", "application/json", "text/x-yaml"}) {
+            byte[] bytes = ("type:" + type).getBytes(StandardCharsets.UTF_8);
+            String key = "vaults/" + VAULT + "/blobs/" + sha256(bytes);
+            MockMultipartFile file = new MockMultipartFile("file", "note.txt", type, bytes);
+            ObjectUploadResponse response = service.upload(PRINCIPAL, VAULT, key, file, null);
+            assertThat(response.contentType()).isEqualTo(type);
+        }
+    }
+
+    @Test
     void rejectsDisallowedBlobContentType() {
         byte[] bytes = "html".getBytes(StandardCharsets.UTF_8);
         String key = "vaults/" + VAULT + "/blobs/" + sha256(bytes);

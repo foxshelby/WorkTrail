@@ -17,6 +17,12 @@ public record PresignRequest(
         String contentType,
 
         @Min(1)
-        Long sizeBytes
+        Long sizeBytes,
+
+        @Size(max = 255)
+        String filename
 ) {
+    public PresignRequest(PresignOperation operation, String key, String contentType, Long sizeBytes) {
+        this(operation, key, contentType, sizeBytes, null);
+    }
 }

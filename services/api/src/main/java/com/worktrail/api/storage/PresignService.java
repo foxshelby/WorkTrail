@@ -78,7 +78,7 @@ public class PresignService {
     private PresignResponse presignGet(String vaultId, PresignRequest request) {
         keyPolicy.validateGet(vaultId, request.key());
         ObjectPresigner.PresignedUrl signed =
-                presigner.presignGet(request.key(), properties.presignTtl());
+                presigner.presignGet(request.key(), request.filename(), properties.presignTtl());
         return new PresignResponse(signed.url(), "GET", request.key(), signed.headers(), signed.expiresAt());
     }
 

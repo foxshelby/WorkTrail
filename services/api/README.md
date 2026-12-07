@@ -6,12 +6,21 @@ Java 17 + Spring Boot 3.5 的无状态 API：负责设备配对、S3/OSS 预签�
 
 ### Docker Compose（推荐）
 
+从仓库根目录启动完整栈（nginx 前端 + API + 本地 s3rver）：
+
 ```bash
-cp .env.example .env
-docker compose up --build
+# 先在宿主机构建 jar 和前端 dist
+cd services/api && ./mvnw -Dmaven.repo.local="$PWD/.m2/repository" -DskipTests package
+cd ../../apps/web && npm ci && npm run build
+cd ../..
+
+cp -n .env.example .env       # 修改 JWT secret 和配对码
+docker compose up -d --build
 ```
 
-Compose 会启动 MinIO、创建 `worktrail-evidence` 桶，再启动 API。
+API 只绑定 `127.0.0.1:8081`，前端在 `18090`；完整说明见仓库根目录 [`docs/ops/docker-compose.md`](../../docs/ops/docker-compose.md)。
+
+如果只想在本机跑 API，用 Maven 启动并指向已有的 S3 兼容服务即可（例如宿主机上的 s3rver：`S3_ENDPOINT=http://localhost:4568`）。
 
 ### 本机 Maven
 
@@ -20,11 +29,7 @@ export MAVEN_USER_HOME="$PWD/.m2"
 ./mvnw -Dmaven.repo.local="$PWD/.m2/repository" spring-boot:run
 ```
 
-需要先有一个可用的 S3 兼容存储；本机最快的方式是只启动 compose 里的 MinIO：
-
-```bash
-docker compose up -d minio minio-init
-```
+需要先有一个可用的 S3 兼容存储；可以启动 compose 里的 `s3` 服务，或使用宿主机已有的 s3rver/MinIO/OSS。
 
 ## 配置
 
@@ -33,7 +38,7 @@ docker compose up -d minio minio-init
 | `S3_ENDPOINT` | `http://localhost:9000` | API 访问对象存储的地址，可以是内网地址 |
 | `S3_PUBLIC_ENDPOINT` | `http://localhost:9000` | 浏览器访问的地址，预签名 URL 用它签 |
 | `S3_REGION` | `us-east-1` | MinIO 任意；OSS 用 `cn-hangzhou` 等 |
-| `S3_BUCKET` | `worktrail-evidence` | 证据桶 |
+| `S3_BUCKET` | `worktrail-evidence` | 证据桶；compose 中设为 `worktrail` |
 | `S3_ACCESS_KEY` | `minioadmin` | 服务端 AK，绝不能下发浏览器 |
 | `S3_SECRET_KEY` | `minioadmin` | 服务端 SK |
 | `S3_PATH_STYLE` | `true` | MinIO 用 path-style；OSS S3 端点必须 `false` |
@@ -41,6 +46,7 @@ docker compose up -d minio minio-init
 | `WORKTRAIL_JWT_SECRET` | 开发默认值 | Base64，解码后至少 32 字节；生产必须换 |
 | `WORKTRAIL_PAIRING_CODE` | `dev-pairing-code` | 一次性配对码；生产必须换 |
 | `WORKTRAIL_CORS_ORIGINS` | `http://localhost:5173,http://localhost:4173,http://127.0.0.1:5173,http://127.0.0.1:4173` | 允许的前端源 |
+| `WORKTRAIL_S3_AUTO_CREATE_BUCKET` | `false` | 本地 compose 设为 `true`，启动时自动建桶；生产保持 false |
 
 也可以用 `application.yml` 里的 `worktrail.*` 配置，环境变量优先级更高。
 
@@ -97,6 +103,21 @@ curl -s http://localhost:8080/api/v1/vaults/vault-demo/presign \
 }
 ```
 
+下载用 GET 预签名，并可以带原始文件名；服务端会写入 `response-content-disposition=attachment`：
+
+```bash
+curl -s http://localhost:8080/api/v1/vaults/vault-demo/presign \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "operation":"GET",
+    "key":"vaults/vault-demo/blobs/<sha256>",
+    "filename":"义乌风险图部署文档归集.zip"
+  }'
+```
+
+把返回的 `url` 交给浏览器或 `curl -OJ` 即可；`filename*` 使用 UTF-8 编码，中文文件名不会乱码。
+
 - PUT 必须带 `sizeBytes`，上限 64 MiB；超过返回 `413 OBJECT_TOO_LARGE`。
 - 事件/锚点只允许 `application/json`。
 - blob 只允许常见文档、图片和 `application/octet-stream`。
@@ -129,6 +150,7 @@ curl -s -X POST http://localhost:8080/api/v1/vaults/vault-demo/objects/upload \
 - blob key 的最后一段必须等于文件内容的 SHA-256；服务端会重算并校验，不一致返回 `400 BLOB_HASH_MISMATCH`。
 - 事件/锚点也可以走这个接口：`contentType=application/json`，服务端会确认内容是 JSON 对象；重复 key 返回 `409 OBJECT_ALREADY_EXISTS`。
 - blob 重复上传是幂等的：同一 SHA-256 已存在时返回已有对象的元数据，不报错。
+- blob 的 `Content-Type` 走白名单：PDF、Office、zip/rar/7z/tar/gzip、PNG/JPEG/WebP/GIF、`text/*` 常用文本、Markdown、CSV、XML、YAML、JSON、RTF 和 `application/octet-stream`。前端遇到未知 MIME 会按扩展名映射，仍未知则回退 `application/octet-stream`；直接调 API 时请显式传受支持的 `contentType`。
 - 单文件上限 64 MiB，multipart 请求上限 65 MiB。
 - 这条路径由 API 转发字节，不经过浏览器直连 OSS，因此不依赖 OSS 的 CORS 规则；下载仍可用预签名 GET。
 - **条件写兼容**：S3/MinIO 上默认用 `If-None-Match: *` 原子防覆盖；阿里云 OSS 的 S3 兼容接口对 PutObject 的条件头返回 `400 NotImplemented`，请设置 `S3_CONDITIONAL_WRITE=false` 直接走 HEAD+PUT（未设置时也会自动降级）。降级模式下 blob 幂等，事件/锚点重复返回 409；HEAD 与 PUT 之间有极小竞态窗口。需要严格原子性时，请在支持条件写的存储上运行，或改用 OSS 原生 `x-oss-forbid-overwrite`（当前未启用）。

@@ -135,7 +135,7 @@ vaults/{vaultId}/projects/{projectId}/snapshots/{yyyyMMddHHmmssSSS}-{rand}.json
 
 ### 开发
 
-Docker Compose：MinIO + 初始化桶 + API。预签名 URL 用 `http://localhost:9000`。
+Docker Compose：nginx 前端 + API + 本地 s3rver。浏览器只访问 `18090`，`/api` 由 nginx 反代到 API；上传走后端代理，不依赖浏览器直连对象存储。
 
 ### 生产（阿里云）
 

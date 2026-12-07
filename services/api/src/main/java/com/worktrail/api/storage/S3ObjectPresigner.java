@@ -10,6 +10,8 @@ import software.amazon.awssdk.services.s3.presigner.model.PresignedGetObjectRequ
 import software.amazon.awssdk.services.s3.presigner.model.PresignedPutObjectRequest;
 import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
@@ -48,19 +50,35 @@ public class S3ObjectPresigner implements ObjectPresigner {
 
     @Override
     public PresignedUrl presignGet(String key, Duration ttl) {
-        GetObjectRequest getObject = GetObjectRequest.builder()
+        return presignGet(key, null, ttl);
+    }
+
+    @Override
+    public PresignedUrl presignGet(String key, String filename, Duration ttl) {
+        GetObjectRequest.Builder getObject = GetObjectRequest.builder()
                 .bucket(properties.bucket())
-                .key(key)
-                .build();
+                .key(key);
+        if (filename != null && !filename.isBlank()) {
+            getObject.responseContentDisposition(contentDisposition(filename));
+        }
         GetObjectPresignRequest request = GetObjectPresignRequest.builder()
                 .signatureDuration(ttl)
-                .getObjectRequest(getObject)
+                .getObjectRequest(getObject.build())
                 .build();
         PresignedGetObjectRequest presigned = presigner.presignGetObject(request);
         return new PresignedUrl(
                 presigned.url().toString(),
                 browserHeaders(presigned.signedHeaders()),
                 Instant.now().plus(ttl));
+    }
+
+    static String contentDisposition(String filename) {
+        String raw = filename == null ? "" : filename.trim();
+        String ascii = raw.replaceAll("[\\r\\n\"]", "_")
+                .replaceAll("[^\\x20-\\x7E]", "_");
+        if (ascii.isBlank()) ascii = "download";
+        String encoded = URLEncoder.encode(raw, StandardCharsets.UTF_8).replace("+", "%20");
+        return "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + encoded;
     }
 
     /**

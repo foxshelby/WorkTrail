@@ -1,17 +1,15 @@
-# syntax=docker/dockerfile:1
+# Runtime image: build the jar on the host first:
+#   cd services/api && ./mvnw -DskipTests package
+# This keeps the Docker build offline-friendly (no Maven Central access inside).
+FROM alpine:3.19
 
-FROM eclipse-temurin:17-jdk AS build
-WORKDIR /build
-COPY .mvn/ .mvn/
-COPY mvnw pom.xml ./
-RUN chmod +x mvnw
-COPY src/ src/
-RUN ./mvnw -B -DskipTests package
+RUN apk add --no-cache openjdk17-jre-headless \
+    && addgroup -S -g 10001 worktrail \
+    && adduser -S -u 10001 -G worktrail -h /app -s /sbin/nologin worktrail
 
-FROM eclipse-temurin:17-jre
-RUN useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin worktrail
 WORKDIR /app
-COPY --from=build /build/target/worktrail-api-0.0.1-SNAPSHOT.jar /app/app.jar
+COPY target/worktrail-api-0.0.1-SNAPSHOT.jar /app/app.jar
+
 USER worktrail
 EXPOSE 8080
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]

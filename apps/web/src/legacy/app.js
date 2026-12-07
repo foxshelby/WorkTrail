@@ -756,6 +756,41 @@ function viewDecisions(){
 }
 
 /* ================= 文件归档（项目内） ================= */
+function storedFileKey(f){
+  return (f && (f.storageKey || f.objectKey)) || "";
+}
+
+async function downloadStoredFile(id){
+  const p = cur();
+  const f = p && (p.files || []).find(x => x.id === id);
+  const key = storedFileKey(f);
+  if(!f || !key){ toast("这条文件记录没有对象存储内容"); return; }
+  if(!SYNC.token){ toast("请先连接后端"); return; }
+  toast("正在生成下载链接…");
+  try{
+    const res = await fetch(apiUrl("/api/v1/vaults/" + encodeURIComponent(SYNC.vaultId)
+        + "/presign"), {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + SYNC.token},
+      body: JSON.stringify({operation: "GET", key: key, filename: f.name})
+    });
+    let data = null; try{ data = await res.json(); }catch(e){}
+    if(!res.ok) throw new Error((data && data.message) || ("生成下载链接失败（" + res.status + "）"));
+    if(!data || !data.url) throw new Error("下载链接为空");
+    const a = document.createElement("a");
+    a.href = data.url;
+    a.download = f.name || "download";
+    a.rel = "noopener";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(()=>a.remove(), 1000);
+    toast("已开始下载");
+  }catch(e){
+    toast(e.message || "下载失败");
+  }
+}
+
 function viewFiles(){
   const p = cur();
   const types = ["全部"].concat(Array.from(new Set(p.files.map(f=>f.type))));
@@ -785,6 +820,7 @@ function viewFiles(){
             ? '<span class="b green"><span class="pt"></span>已归档</span><div class="tb-id" style="margin-top:3px">'+esc(f.archivedAt)+'</div>'
             : '<span class="b gray">在库</span>')+'</td>'
       + '<td style="text-align:right;white-space:nowrap">'
+        + (storedFileKey(f) ? '<button class="btn sm plain" data-action="file-download" data-id="'+f.id+'">下载</button>' : '')
         + (f.archived
             ? '<button class="btn sm plain" data-action="unarchive-file" data-pid="'+p.id+'" data-id="'+f.id+'">恢复</button>'
             : '<button class="btn sm" data-action="archive-file" data-pid="'+p.id+'" data-id="'+f.id+'">归档</button>')
@@ -807,7 +843,7 @@ function viewFiles(){
     + '<div class="tbwrap files-table"><table><thead><tr>'
       + '<th>文件</th><th style="width:70px">版本</th><th style="width:76px">类型</th>'
       + '<th style="width:110px">来源</th><th style="width:96px">日期</th>'
-      + '<th style="width:110px">状态</th><th style="width:130px"></th>'
+      + '<th style="width:110px">状态</th><th style="width:190px"></th>'
     + '</tr></thead><tbody>'+(rows || '<tr><td colspan="7"><div class="empty">该条件下暂无文件</div></td></tr>')+'</tbody></table></div>'
     + '<div class="hint" style="margin-top:12px">归档 ≠ 删除：归档是把定稿版本“钉住”，在库视图里不占位置；需要时一键恢复。版本号只增不减，同一份文件更新时登记新版本，旧版本记录保留。</div>';
 }
@@ -869,7 +905,7 @@ function renderAll(){
 /* ---------------- 弹窗 ---------------- */
 function openModal(opts){
   document.getElementById("modalRoot").innerHTML =
-    '<div class="mask" data-action="modal-close">'
+    '<div class="mask">'
       + '<div class="modal '+(opts.wide?"wide":"")+'" data-stop="1">'
         + '<div class="mh"><div><h3>'+opts.title+'</h3>'
           + (opts.sub?'<span class="ms-sub">'+opts.sub+'</span>':'')+'</div>'
@@ -1319,6 +1355,10 @@ async function pullProject(p){
     for(const k of Object.keys(p)) delete p[k];
     Object.assign(p, data.project);
     if(!p.id) p.id = data.projectId;
+    // 服务端快照可能来自旧版本/手工写入，补齐数组字段，避免上传登记时 undefined。
+    ["parties","milestones","tasks","changes","decisions","agreements","files","logs"].forEach(k=>{
+      if(!Array.isArray(p[k])) p[k] = [];
+    });
   }finally{
     SYNC.applying = false;
   }
@@ -1468,8 +1508,60 @@ function fmtBytes(n){
 
 async function sha256Hex(blob){
   const buf = await blob.arrayBuffer();
-  const digest = await crypto.subtle.digest("SHA-256", buf);
-  return Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,"0")).join("");
+  // crypto.subtle 只在 HTTPS / localhost 等安全上下文可用；
+  // 局域网 IP 通过 http 访问时是 undefined，直接调用会报
+  // "Cannot read properties of undefined (reading 'digest')"。
+  if(window.crypto && window.crypto.subtle && window.crypto.subtle.digest){
+    const digest = await window.crypto.subtle.digest("SHA-256", buf);
+    return Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,"0")).join("");
+  }
+  return sha256Fallback(new Uint8Array(buf));
+}
+
+function sha256Fallback(bytes){
+  const K = [
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  ];
+  const rotr = (x,n) => (x >>> n) | (x << (32-n));
+  const H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+  const len = bytes.length;
+  const total = ((len + 9 + 63) >> 6) << 6;
+  const buf = new Uint8Array(total);
+  buf.set(bytes);
+  buf[len] = 0x80;
+  const view = new DataView(buf.buffer);
+  const bits = len * 8;
+  view.setUint32(total - 8, Math.floor(bits / 0x100000000));
+  view.setUint32(total - 4, bits >>> 0);
+  const w = new Uint32Array(64);
+  for(let off=0; off<total; off+=64){
+    for(let t=0;t<16;t++) w[t] = view.getUint32(off + t*4);
+    for(let t=16;t<64;t++){
+      const s0 = rotr(w[t-15],7) ^ rotr(w[t-15],18) ^ (w[t-15] >>> 3);
+      const s1 = rotr(w[t-2],17) ^ rotr(w[t-2],19) ^ (w[t-2] >>> 10);
+      w[t] = (w[t-16] + s0 + w[t-7] + s1) >>> 0;
+    }
+    let a=H[0],b=H[1],c=H[2],d=H[3],e=H[4],f=H[5],g=H[6],h=H[7];
+    for(let t=0;t<64;t++){
+      const S1 = rotr(e,6) ^ rotr(e,11) ^ rotr(e,25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + K[t] + w[t]) >>> 0;
+      const S0 = rotr(a,2) ^ rotr(a,13) ^ rotr(a,22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h=g; g=f; f=e; e=(d + t1) >>> 0; d=c; c=b; b=a; a=(t1 + t2) >>> 0;
+    }
+    H[0]=(H[0]+a)>>>0; H[1]=(H[1]+b)>>>0; H[2]=(H[2]+c)>>>0; H[3]=(H[3]+d)>>>0;
+    H[4]=(H[4]+e)>>>0; H[5]=(H[5]+f)>>>0; H[6]=(H[6]+g)>>>0; H[7]=(H[7]+h)>>>0;
+  }
+  return H.map(x=>x.toString(16).padStart(8,"0")).join("");
 }
 
 function savedPairing(vaultId){
@@ -1502,6 +1594,43 @@ async function ensurePairing(vaultId, deviceName, pairingCode, force){
     vaultId, deviceId:data.deviceId, token:data.token, expiresAt:data.expiresAt
   }));
   return data.token;
+}
+
+const UPLOAD_CONTENT_TYPES = new Set([
+  "application/octet-stream", "application/pdf", "application/zip",
+  "image/png", "image/jpeg", "image/webp", "image/gif",
+  "text/plain", "text/csv", "text/markdown", "text/x-markdown",
+  "text/xml", "text/yaml", "text/x-yaml", "text/log",
+  "application/json", "application/xml", "application/yaml", "application/x-yaml",
+  "application/rtf", "application/vnd.rar", "application/x-7z-compressed",
+  "application/gzip", "application/x-tar", "application/x-gzip",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-powerpoint",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+]);
+
+const EXTENSION_CONTENT_TYPES = {
+  md: "text/markdown", markdown: "text/markdown",
+  json: "application/json", xml: "application/xml",
+  yaml: "application/yaml", yml: "application/yaml",
+  log: "text/log", csv: "text/csv", txt: "text/plain",
+  pdf: "application/pdf", zip: "application/zip",
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif",
+  doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  rtf: "application/rtf", rar: "application/vnd.rar", "7z": "application/x-7z-compressed",
+  gz: "application/gzip", tar: "application/x-tar"
+};
+
+function uploadContentType(file){
+  const declared = String(file.type || "").toLowerCase();
+  if (UPLOAD_CONTENT_TYPES.has(declared)) return declared;
+  const ext = String(file.name || "").split(".").pop().toLowerCase();
+  return EXTENSION_CONTENT_TYPES[ext] || "application/octet-stream";
 }
 
 function uploadObject({vaultId, token, file, key, contentType, onProgress}){
@@ -1574,6 +1703,9 @@ function openUploadForm(){
 async function submitUpload(){
   const f = document.getElementById("fUpload");
   const p = cur();
+  if(!p){ toast("请先进入一个项目再上传"); return; }
+  if(!Array.isArray(p.files)) p.files = [];
+  if(!Array.isArray(p.logs)) p.logs = [];
   const input = f.querySelector('input[name="file"]');
   const file = input.files && input.files[0];
   if(!file){ toast("请选择文件"); return; }
@@ -1588,7 +1720,7 @@ async function submitUpload(){
   const ver = f.ver.value.trim() || "v1";
   const type = f.type.value;
   const note = f.note.value.trim();
-  const contentType = file.type || "application/octet-stream";
+  const contentType = uploadContentType(file);
   const submit = document.querySelector('[data-action="submit-upload"]');
   const status = document.getElementById("uStatus");
   const progress = document.getElementById("uProgress");
@@ -1879,9 +2011,8 @@ function restore(){
 
 /* ---------------- 事件 ---------------- */
 document.addEventListener("click", function(e){
-  const stop = e.target.closest("[data-stop]");
   const mask = e.target.closest(".mask");
-  if(mask && !stop){ closeModal(); return; }
+  if(mask && e.target === mask){ closeModal(); return; }
   const t = e.target.closest("[data-action]");
   if(!t) return;
   const a = t.dataset.action;
@@ -1934,6 +2065,7 @@ document.addEventListener("click", function(e){
     case "sync-connect": openSyncForm(); break;
     case "submit-sync": submitSyncConnect(); break;
     case "file-log": openFileLog(id); break;
+    case "file-download": downloadStoredFile(id); break;
     case "submit-file": submitFile(); break;
 
     case "archive-file": archiveFile(pid, id); break;

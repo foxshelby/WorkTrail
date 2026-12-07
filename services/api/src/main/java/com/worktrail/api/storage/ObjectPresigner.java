@@ -10,6 +10,11 @@ public interface ObjectPresigner {
 
     PresignedUrl presignGet(String key, Duration ttl);
 
+    /** GET presign with a browser download filename; default keeps old implementations working. */
+    default PresignedUrl presignGet(String key, String filename, Duration ttl) {
+        return presignGet(key, ttl);
+    }
+
     record PresignedUrl(String url, Map<String, String> headers, Instant expiresAt) {
     }
 }

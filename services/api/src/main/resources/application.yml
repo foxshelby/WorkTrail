@@ -52,6 +52,8 @@ worktrail:
     # Aliyun OSS rejects If-None-Match on PutObject (400 NotImplemented);
     # set S3_CONDITIONAL_WRITE=false there to skip the failed request.
     conditional-write: ${S3_CONDITIONAL_WRITE:true}
+    # Local compose convenience (s3rver/MinIO); production buckets come from IaC.
+    auto-create-bucket: ${WORKTRAIL_S3_AUTO_CREATE_BUCKET:false}
   security:
     # Dev-only default. Generate a real one with: openssl rand -base64 32
     jwt-secret: ${WORKTRAIL_JWT_SECRET:sMfBuoPlKQtawK61YMZgGpu0YdB7lUmVplNi9FEwdCs=}
