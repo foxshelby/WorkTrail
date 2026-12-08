@@ -1426,6 +1426,19 @@ async function pushAllLocalToServer(){
   renderAll();
 }
 
+async function listServerProjects(vaultId, token){
+  const res = await fetch(apiUrl("/api/v1/vaults/" + encodeURIComponent(vaultId)
+      + "/projects"), {
+    headers: {"Authorization": "Bearer " + token}
+  });
+  if(!res.ok){
+    let data = null; try{ data = await res.json(); }catch(e){}
+    throw new Error((data && data.message) || ("读取项目列表失败（" + res.status + "）"));
+  }
+  const data = await res.json();
+  return Array.isArray(data) ? data : [];
+}
+
 async function startSync(vaultId, token){
   SYNC.vaultId = vaultId;
   SYNC.token = token;
@@ -1433,6 +1446,26 @@ async function startSync(vaultId, token){
   SYNC.ready = false;
   setSyncState("syncing");
   let failed = 0;
+  let imported = 0;
+  // 新设备/清空缓存后，本地没有任何项目 ID；先从服务端发现项目并导入。
+  try{
+    const remote = await listServerProjects(vaultId, token);
+    const ids = new Set(S.projects.map(p=>p.id));
+    for(const item of remote){
+      if(!item || !item.projectId || !item.project || ids.has(item.projectId)) continue;
+      const project = item.project;
+      if(!project.id) project.id = item.projectId;
+      ["parties","milestones","tasks","changes","decisions","agreements","files","logs"].forEach(k=>{
+        if(!Array.isArray(project[k])) project[k] = [];
+      });
+      S.projects.push(project);
+      ids.add(item.projectId);
+      imported++;
+    }
+    if(imported) save();
+  }catch(e){
+    // 旧后端没有项目列表接口时，保持原来的“只同步本机已有项目”行为。
+  }
   for(const p of S.projects){
     try{
       const existed = await pullProject(p);
@@ -1444,6 +1477,7 @@ async function startSync(vaultId, token){
   SYNC.ready = true;
   setSyncState(failed ? "error" : "connected");
   renderAll();
+  if(imported) toast("已从后端载入 " + imported + " 个项目");
 }
 
 async function initSync(){

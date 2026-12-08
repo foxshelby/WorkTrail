@@ -1,14 +1,15 @@
 # Docker Compose 部署
 
-这份编排把 WorkTrail 作为三个容器跑起来：
+这份编排把 WorkTrail 作为四个容器跑起来：
 
 | 服务 | 作用 | 镜像 | 端口 |
 | --- | --- | --- | --- |
 | `web` | nginx 托管前端，并把 `/api` 反代到 API | 本地构建（Alpine + nginx） | `18090:80`，绑定所有网卡 |
 | `api` | Java 17 / Spring Boot API | 本地构建（Alpine + JRE） | `127.0.0.1:8081:8080`，只给本机调试 |
+| `db` | MySQL 8.0，存项目/任务/约定/文件元数据 | `mysql:8.0` | 仅容器网络 `3306`，不对宿主机暴露 |
 | `s3` | 本地 S3 兼容存储（s3rver） | 本地构建（Alpine + Node） | 仅容器网络 `4568`，不对宿主机暴露 |
 
-> `s3rver` 只是本地开发替身，不是生产对象存储。生产请换成阿里云 OSS，或至少换成带认证和持久化保障的 MinIO。
+> `s3rver` 只是本地开发替身，不是生产对象存储。生产请换成阿里云 OSS，或至少换成带认证和持久化保障的 MinIO。MySQL 是业务记录的事实来源，生产建议用 RDS 或独立 MySQL 实例。
 
 ## 1. 准备构建产物
 
@@ -31,11 +32,13 @@ cd ../..
 cp -n .env.example .env
 ```
 
-编辑 `.env`，至少改这两个：
+编辑 `.env`，至少改这三个：
 
 ```dotenv
 WORKTRAIL_JWT_SECRET=<openssl rand -base64 32>
 WORKTRAIL_PAIRING_CODE=<自己设一个长随机值>
+MYSQL_PASSWORD=<自己设一个长随机值>
+MYSQL_ROOT_PASSWORD=<自己设一个长随机值>
 ```
 
 本地演示如果继续用 `dev-pairing-code`，一定要在对外开放前改掉。
@@ -72,7 +75,7 @@ http://<宿主机IP>:18090
 - 工作区 ID：`vault-main`
 - 配对码：`.env` 里的 `WORKTRAIL_PAIRING_CODE`
 
-连接后状态变成“后端已连接”，任务、约定、文件和项目文档都会同步到 `s3` 容器的数据卷。
+连接后状态变成“后端已连接”，项目、任务、约定和文件元数据写入 `db` 容器的 MySQL；文件字节写入 `s3` 容器的数据卷。首次启动 API 会把 OSS 中已有的项目快照导入 MySQL（仅空库时）。
 
 对外访问需要确认：
 
@@ -101,11 +104,11 @@ docker compose up -d --build api
 # 停止（保留数据卷）
 docker compose down
 
-# 停止并删除本地 S3 数据（谨慎）
+# 停止并删除 MySQL 与本地 S3 数据（谨慎）
 docker compose down -v
 ```
 
-本地 S3 数据在 Docker 卷 `worktrail_s3-data` 里。
+本地 S3 数据在 Docker 卷 `worktrail_s3-data` 里，MySQL 数据在 `worktrail_mysql-data` 里。
 
 ## 6. 生产前必须改的
 
@@ -114,8 +117,8 @@ docker compose down -v
 3. 换掉 `WORKTRAIL_JWT_SECRET` 和 `WORKTRAIL_PAIRING_CODE`，配对码一次一换。
 4. OSS 桶设为私有；需要 5 年不可变就按 [`aliyun-oss-worm.md`](aliyun-oss-worm.md) 配 BucketWorm。
 5. 用 HTTPS 终止代理（Caddy/Nginx/云 LB），不要把明文端口直接给公网。
-6. 只暴露 `web`；API 和对象存储保持在私有网络。
-7. 定期备份对象存储；容器卷不是备份。
+6. 只暴露 `web`；API、MySQL 和对象存储保持在私有网络。
+7. 定期备份 MySQL（全量 + binlog）和对象存储；容器卷不是备份。
 
 ### 6.1 切到阿里云 OSS
 

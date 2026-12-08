@@ -2,7 +2,7 @@
 
 ## 一句话
 
-浏览器优先把事件直接写进对象存储；bucket 没有 CORS 时，文件改由 API 代理上传。任务和约定目前以“项目文档快照”的形式由 API 写入对象存储，作为跨会话/跨设备的恢复点。API 只负责“谁能写、往哪写、写的东西有没有被改过”。没有数据库。
+浏览器优先把事件直接写进对象存储；bucket 没有 CORS 时，文件改由 API 代理上传。项目、任务、约定和文件元数据由 API 写入 MySQL；对象存储保存文件字节、历史快照和事件链。API 负责“谁能写、往哪写、写的东西有没有被改过”，MySQL 负责“现在的项目长什么样”。
 
 ## 组件
 
@@ -22,20 +22,25 @@
 │  S3-compatible object storage (MinIO dev / OSS prod)         │
 │  WORM / Object Lock on the evidence bucket                   │
 └──────────────────────────────────────────────────────────────┘
+
+┌──────────────────┐
+│  MySQL 8         │  projects / tasks / agreements / project_files
+│  (业务记录)      │  document_json 保留完整项目文档
+└──────────────────┘
 ```
 
 - **默认只签名，不转发字节**。支持 CORS 的客户端走预签名 PUT；没有 CORS 时文件走 `POST /objects/upload`，由 API 转发。
 - **条件写按存储能力降级**：S3/MinIO 用 `If-None-Match` 原子防覆盖；阿里云 OSS 的 S3 兼容接口不支持该头，代理上传自动降级为 HEAD+PUT（竞态窗口极小但非零）。
-- **API 不保存事件**。事件在对象存储里，客户端可以离线拉全量并自行校验；项目文档快照是便利层，不是最终的事件链。
-- **项目文档快照**：`PUT /api/v1/vaults/{vaultId}/projects/{projectId}` 把当前项目（含 tasks/agreements/logs）写成不可变 JSON 快照，`baseVersion` 做乐观并发；客户端启动时拉最新快照。
-- **对象存储是事实来源**。删库不会丢记录；备份就是桶复制。
+- **事件仍在对象存储**。事件日志和哈希链继续走 OSS/S3，客户端可以离线拉全量并自行校验；MySQL 不存事件链。
+- **项目文档在 MySQL**：`PUT /api/v1/vaults/{vaultId}/projects/{projectId}` 把当前项目（含 tasks/agreements/files/logs）写入 `projects.document_json`，并投影出 `tasks`、`agreements`、`project_files`；`baseVersion` 用 UUID 做乐观并发；`GET /projects` 列出每个项目的最新版本。
+- **MySQL 是业务记录的事实来源**。OSS 负责文件字节和历史快照；备份 = MySQL 备份 + 桶复制。
 
 ## 一次写入的完整流程
 
 1. 新设备用一次性配对码调用 `POST /api/v1/pair`，拿到 7 天 JWT。
 2. 客户端生成事件，计算 `eventId`（ULID）、`seq`、`prevHash`、`hash`。
-3. 事件：调 `POST /api/v1/vaults/{vaultId}/presign`，拿到 5 分钟 PUT URL；文件：调 `POST /api/v1/vaults/{vaultId}/objects/upload`（multipart）。
-4. 事件可直接 PUT JSON 到对象存储；文件由 API 校验 SHA-256 后转发。key 仍固定为 `vaults/{vaultId}/devices/{deviceId}/events/{ULID}.json` 或 `vaults/{vaultId}/blobs/{sha256}`。
+3. 项目/任务/约定：调 `PUT /api/v1/vaults/{vaultId}/projects/{projectId}`，由 API 写 MySQL；文件：调 `POST /api/v1/vaults/{vaultId}/objects/upload`（multipart）。
+4. 文件由 API 校验 SHA-256 后转发，key 为 `vaults/{vaultId}/blobs/{sha256}`；事件仍可走预签名直接 PUT `vaults/{vaultId}/devices/{deviceId}/events/{ULID}.json`。
 5. 成功后本地追加到自己的链；下次启动拉 `prefix=devices/{deviceId}/events/` 校验。
 6. 每天写一个锚点：`vaults/{vaultId}/anchors/{yyyy-MM-dd}/{deviceId}.json`，记录当天最后一条的 `seq` 和 `hash`。
 
@@ -120,7 +125,7 @@ vaults/{vaultId}/projects/{projectId}/snapshots/{yyyyMMddHHmmssSSS}-{rand}.json
 - **事后改记录**：WORM + 哈希链，改一个字节链就断。
 - **误删**：WORM 期内 `DeleteObject` 返回 `409 FileImmutable`。
 - **服务端被攻破**：攻击者拿不到已写入对象的改写能力；最多拒绝服务或伪造新对象。
-- **本地缓存丢失**：对象存储有全量，换机可恢复。
+- **本地缓存丢失**：MySQL 有项目文档，OSS 有文件字节，换机配对后可恢复。
 - **传输窃听**：全链路 HTTPS；预签名 URL 短有效期。
 
 ### 不能防
@@ -135,25 +140,25 @@ vaults/{vaultId}/projects/{projectId}/snapshots/{yyyyMMddHHmmssSSS}-{rand}.json
 
 ### 开发
 
-Docker Compose：nginx 前端 + API + 本地 s3rver。浏览器只访问 `18090`，`/api` 由 nginx 反代到 API；上传走后端代理，不依赖浏览器直连对象存储。
+Docker Compose：nginx 前端 + API + MySQL 8.0 + 本地 s3rver。浏览器只访问 `18090`，`/api` 由 nginx 反代到 API；上传走后端代理，不依赖浏览器直连对象存储；MySQL 只在容器网络内。
 
 ### 生产（阿里云）
 
-- API 跑在 ECS / FC / ACK，出网走内网 endpoint。
+- API 跑在 ECS / FC / ACK，出网走内网 endpoint；MySQL 用 RDS 或自建主从。
 - 证据桶开启 BucketWorm，保留 1826 天，锁定后不可逆。
 - 浏览器直传用公网 endpoint 或自定义域名；新账号注意 mainland 自定义域名要求。
-- API 无状态，可水平扩容；配对限流需要改成 Redis 或网关限流。
+- API 可水平扩容；配对限流需要改成 Redis 或网关限流；MySQL 用 RDS 做主备。
 
 ### 备份
 
-- 对象存储本身多副本；可再加跨区域复制。
+- MySQL 每日全量 + binlog 增量；OSS 桶开启版本/跨区域复制。
 - 不建议把 WORM 桶当唯一副本：WORM 防删，但不防厂商故障；跨云冷备更稳。
 
 ## 关键决策
 
 | 决策 | 原因 |
 | --- | --- |
-| 不用数据库 | 事件日志 + 对象存储已经够；数据库会引入“服务端可改”的副本 |
+| 用 MySQL 存项目文档 | 任务/约定需要跨会话、跨设备稳定恢复；事件链仍在 OSS，MySQL 不替代证据 |
 | 用预签名而不是 STS | “S3 兼容”不保证 STS；预签名在 MinIO/OSS/S3 都能用。没有 CORS 时文件改走 API 代理上传 |
 | 用 Java/Spring Boot | 团队栈；Spring Security 和 AWS SDK 成熟 |
 | 事件按设备分链 | 离线写入不需要全局锁；合并时按设备校验 |

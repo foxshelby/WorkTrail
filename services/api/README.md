@@ -1,12 +1,12 @@
 # WorkTrail API
 
-Java 17 + Spring Boot 3.5 的无状态 API：负责设备配对、S3/OSS 预签名、对象列举、事件哈希链校验，以及任务/约定所在的项目文档快照。业务数据仍以对象存储为事实来源，服务端不引入数据库。
+Java 17 + Spring Boot 3.5 API：负责设备配对、项目/任务/约定/文件元数据持久化（MySQL）、S3/OSS 预签名与代理上传、对象列举、事件哈希链校验。MySQL 是业务记录的事实来源，OSS 存文件字节和历史快照。
 
 ## 运行
 
 ### Docker Compose（推荐）
 
-从仓库根目录启动完整栈（nginx 前端 + API + 本地 s3rver）：
+从仓库根目录启动完整栈（nginx 前端 + API + MySQL 8.0 + 本地 s3rver）：
 
 ```bash
 # 先在宿主机构建 jar 和前端 dist
@@ -14,7 +14,7 @@ cd services/api && ./mvnw -Dmaven.repo.local="$PWD/.m2/repository" -DskipTests p
 cd ../../apps/web && npm ci && npm run build
 cd ../..
 
-cp -n .env.example .env       # 修改 JWT secret 和配对码
+cp -n .env.example .env       # 修改 JWT secret、配对码和 MySQL 密码
 docker compose up -d --build
 ```
 
@@ -29,12 +29,15 @@ export MAVEN_USER_HOME="$PWD/.m2"
 ./mvnw -Dmaven.repo.local="$PWD/.m2/repository" spring-boot:run
 ```
 
-需要先有一个可用的 S3 兼容存储；可以启动 compose 里的 `s3` 服务，或使用宿主机已有的 s3rver/MinIO/OSS。
+需要先有一个可用的 S3 兼容存储（compose 里的 `s3`，或宿主机已有的 s3rver/MinIO/OSS）和一个 MySQL 8.x 数据库（compose 里的 `db` 或宿主机 MySQL）。首次启动 Flyway 自动建表；空库会自动导入 OSS 里已有的项目快照。
 
 ## 配置
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
+| `DB_URL` | `jdbc:mysql://db:3306/worktrail?...` | MySQL JDBC URL；compose 使用 `db` 服务 |
+| `DB_USER` / `DB_PASSWORD` | `worktrail` / `worktrail` | MySQL 账号；生产必须改 |
+| `WORKTRAIL_IMPORT_OSS_SNAPSHOTS` | `true` | 空库时从 OSS 导入历史项目快照 |
 | `S3_ENDPOINT` | `http://localhost:9000` | API 访问对象存储的地址，可以是内网地址 |
 | `S3_PUBLIC_ENDPOINT` | `http://localhost:9000` | 浏览器访问的地址，预签名 URL 用它签 |
 | `S3_REGION` | `us-east-1` | MinIO 任意；OSS 用 `cn-hangzhou` 等 |
@@ -169,9 +172,16 @@ curl -s "http://localhost:8080/api/v1/vaults/vault-demo/objects/metadata?key=vau
 
 ### 5. 项目文档（任务 / 约定）
 
-前端把当前项目文档（`tasks`、`agreements`、`logs` 等字段）作为一个 JSON 对象保存为不可变快照。服务端不做字段绑定，只校验它必须是 JSON 对象且不超过 2 MiB。
+前端把当前项目文档（`tasks`、`agreements`、`files`、`logs` 等字段）作为 JSON 对象保存。服务端把它写入 MySQL `projects.document_json`，并把 tasks/agreements/files 投影到 `tasks`、`agreements`、`project_files` 表；同时校验 JSON 对象且不超过 2 MiB。
 
-读取最新快照：
+列出工作区内所有项目（新设备用来发现项目）：
+
+```bash
+curl -s http://localhost:8080/api/v1/vaults/vault-demo/projects \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+读取项目：
 
 ```bash
 curl -s http://localhost:8080/api/v1/vaults/vault-demo/projects/p1 \
@@ -181,7 +191,7 @@ curl -s http://localhost:8080/api/v1/vaults/vault-demo/projects/p1 \
 ```json
 {
   "projectId": "p1",
-  "version": "vaults/vault-demo/projects/p1/snapshots/20261207050540950-b5b631f5.json",
+  "version": "f0b9c0e6-6c5d-4c6a-9b6e-2d8a0f4b5c21",
   "savedAt": "2026-12-07T05:05:40Z",
   "project": { "id": "p1", "tasks": [], "agreements": [] }
 }
@@ -193,20 +203,20 @@ curl -s http://localhost:8080/api/v1/vaults/vault-demo/projects/p1 \
 curl -s -X PUT http://localhost:8080/api/v1/vaults/vault-demo/projects/p1 \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"baseVersion":"vaults/vault-demo/projects/p1/snapshots/...json","project":{"id":"p1","tasks":[],"agreements":[]}}'
+  -d '{"baseVersion":"f0b9c0e6-6c5d-4c6a-9b6e-2d8a0f4b5c21","project":{"id":"p1","tasks":[],"agreements":[]}}'
 ```
 
 ```json
 {
   "projectId": "p1",
-  "version": "vaults/vault-demo/projects/p1/snapshots/20261207050541234-1a2b3c4d.json",
+  "version": "7d1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8",
   "savedAt": "2026-12-07T05:05:41Z"
 }
 ```
 
-- 每次保存写入一个新的 `snapshots/{UTC 时间戳}-{随机后缀}.json`，不覆盖旧版本；读取时取字典序最新的对象。
-- `baseVersion` 为空且服务端已有快照时返回 `409 VERSION_REQUIRED`；版本不匹配返回 `409 VERSION_CONFLICT`，客户端应重新拉取。
-- 快照 API 解决的是“任务/约定跨会话、跨设备可恢复”，不是最终的密码学事件链；变更/决策/时间线后续再迁到只追加事件。
+- 每次保存生成新的 UUID `version`，`projects` 行原地更新；tasks/agreements/files 按项目整体替换，保存在事务里。历史版本仍可从 OSS 旧快照读取（迁移前写入的）。
+- `baseVersion` 为空且服务端已有项目时返回 `409 VERSION_REQUIRED`；版本不匹配返回 `409 VERSION_CONFLICT`，客户端应重新拉取。
+- MySQL 项目 API 解决的是“任务/约定跨会话、跨设备可恢复”；变更/决策/时间线目前仍在项目 JSON 内，后续再迁到关系表/事件日志。
 
 ### 6. 校验哈希链
 
@@ -256,8 +266,8 @@ vaults/{vaultId}/blobs/{sha256}
 | 400 | `INVALID_KEY` / `INVALID_VAULT_ID` / `SIZE_REQUIRED` / `CONTENT_TYPE_REQUIRED` / `INVALID_DEVICE_NAME` / `BLOB_HASH_MISMATCH` / `MALFORMED_JSON` / `EMPTY_FILE` / `MULTIPART_ERROR` | 参数不合法 |
 | 401 | `UNAUTHORIZED` / `INVALID_PAIRING_CODE` | 缺 token、token 过期、配对码错 |
 | 403 | `VAULT_MISMATCH` / `KEY_OUTSIDE_VAULT` / `DEVICE_KEY_MISMATCH` | token 与路径或 key 不匹配 |
-| 404 | `OBJECT_NOT_FOUND` | 对象不存在 |
-| 409 | `OBJECT_ALREADY_EXISTS` | 事件/锚点 key 已存在（blob 重复上传是幂等的） |
+| 404 | `OBJECT_NOT_FOUND` / `PROJECT_NOT_FOUND` | 对象或项目不存在 |
+| 409 | `OBJECT_ALREADY_EXISTS` / `VERSION_REQUIRED` / `VERSION_CONFLICT` | 对象已存在；项目乐观锁冲突 |
 | 413 | `OBJECT_TOO_LARGE` | 单 PUT 或代理上传超过 64 MiB |
 | 415 | `UNSUPPORTED_CONTENT_TYPE` | 事件非 JSON、blob 类型不允许 |
 | 429 | `PAIRING_RATE_LIMITED` | 配对尝试过频 |
@@ -282,10 +292,13 @@ WORKTRAIL_S3_IT=true ./mvnw -Dmaven.repo.local="$PWD/.m2/repository" test -Dtest
 - 配对：正确/错误码、空设备名、限流。
 - 预签名：事件 JSON、blob 类型、大小上限、跨 vault、越权 GET。
 - 后端代理上传：blob 哈希校验、事件 JSON 对象、类型白名单、大小上限、幂等 blob、OSS 条件写降级。
+- MySQL 项目存储：保存/读取/列表、baseVersion 冲突、tasks/agreements 子表、Flyway 迁移（H2 测试）。
 
 ## 已知边界
 
 - 配对限流是单实例内存实现；多副本部署要换 Redis 或网关限流。
+- 项目/任务/约定已落 MySQL；变更、决策、时间线仍在 `document_json` 中，尚未拆表。
+- MySQL 默认账号密码写在 compose 默认值里，生产必须通过 `.env` 覆盖。
 - 服务端不保存事件链，`/events/verify` 只校验客户端提交的那一批；要证明“没被删”，需要客户端定期把整条链和锚点一起提交，或由服务端做审计任务。
 - 单 PUT 上限 64 MiB；更大的附件走 S3 multipart 尚未实现。代理上传同样限制 64 MiB，并会把字节经过 API。
 - 没有用户体系；vaultId 是隔离边界，token 泄露等于该设备被冒用，轮换 JWT secret 可全员失效。

@@ -46,10 +46,6 @@ public final class EventHash {
         return sha256Hex(canonical);
     }
 
-    public static String canonicalTime(java.time.Instant instant) {
-        return CANONICAL_TIME.format(instant.truncatedTo(ChronoUnit.MILLIS));
-    }
-
     public static String sha256Hex(String value) {
         return sha256Hex(value.getBytes(StandardCharsets.UTF_8));
     }

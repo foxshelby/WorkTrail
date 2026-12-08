@@ -1,6 +1,22 @@
 spring:
   application:
     name: worktrail-api
+  datasource:
+    url: ${DB_URL:jdbc:mysql://localhost:3306/worktrail?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${DB_USER:worktrail}
+    password: ${DB_PASSWORD:worktrail}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: ${JPA_DDL_AUTO:none}
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: ${FLYWAY_ENABLED:true}
+    locations: classpath:db/migration
   jackson:
     serialization:
       write-dates-as-timestamps: false
@@ -34,6 +50,9 @@ info:
     version: 0.0.1-SNAPSHOT
 
 worktrail:
+  database:
+    import-snapshots: ${WORKTRAIL_IMPORT_OSS_SNAPSHOTS:true}
+    import-vault: ${WORKTRAIL_IMPORT_OSS_VAULT:vault-main}
   storage:
     # Internal endpoint used by the API for HeadObject/ListObjectsV2.
     endpoint: ${S3_ENDPOINT:http://localhost:9000}

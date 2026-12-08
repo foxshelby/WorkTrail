@@ -96,6 +96,10 @@ POST /api/v1/vaults/{vaultId}/objects/upload
   multipart: key, file, contentType
   -> { key, size, sha256, etag, versionId, contentType, originalFilename }
 
+GET /api/v1/vaults/{vaultId}/projects
+  Authorization: Bearer <token>
+  -> [{ projectId, version, savedAt, project }, ...]
+
 GET /api/v1/vaults/{vaultId}/projects/{projectId}
   Authorization: Bearer <token>
   -> { projectId, version, savedAt, project }

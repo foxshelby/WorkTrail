@@ -5,9 +5,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.time.Instant;
 
 /**
- * An immutable project document stored as an object-storage snapshot. The
- * version is the object key, which gives the client optimistic-concurrency
- * control without a database.
+ * Historical project document stored as an immutable object-storage snapshot.
+ * MySQL is now the authoritative store; snapshots are used for import/audit.
  */
 public record ProjectSnapshot(String projectId, String version, Instant savedAt, JsonNode project) {
 }
